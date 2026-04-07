@@ -2,37 +2,31 @@
 Brute-force L-piece tiling search with visualization.
 
 Problem:
-    Fill every edge of an n×n grid with 2+1 L-shaped pieces.
+    Fill every edge of a cols×rows grid with 2×1 L-shaped pieces.
     Each piece covers exactly 3 unit edges:
       - a "long arm" of 2 collinear edges
       - a "short arm" of 1 perpendicular edge attached at either endpoint
 
-    Pieces may be in any of 8 orientations (4 rotations × 2 flips).
+    Pieces may be in any orientation and may be flipped.
 
 Coordinate convention:
     H(x, y)  — horizontal edge from (x, y) to (x+1, y)
     V(x, y)  — vertical   edge from (x, y) to (x, y+1)
     Origin at top-left; y increases downward.
 
-    An n×n grid has:
-        Horizontal: (n+1) rows × n cols  = n(n+1) edges
-        Vertical:   (n+1) cols × n rows  = n(n+1) edges
-        Total:      2n(n+1) edges
-
-    For a perfect tiling: 2n(n+1) must be divisible by 3.
-    Valid n: 2, 3, 5, 6, 8, 9, …
+    A cols×rows grid has:
+        Horizontal: (rows+1) × cols  edges
+        Vertical:   (cols+1) × rows  edges
+        Total:      cols*(rows+1) + rows*(cols+1) edges
 
 Usage:
-    python brutesearch.py [--n N] [--perimeter] [--max-sol K] [--no-viz]
-
-    --n N          Grid size (default: 3)
-    --perimeter    Tile only the outer boundary (4n edges)
-    --max-sol K    Stop after K solutions (default: 16)
-    --no-viz       Skip matplotlib visualisation
+    python brutesearch.py [--size CxR] [--perimeter] [--open SIDES]
+                          [--max-sol K] [--unique] [--no-viz]
 
 Examples:
-    python brutesearch.py --n 2 --max-sol 32
-    python brutesearch.py --n 3 --perimeter
+    python brutesearch.py --size 3            # 3×3 square
+    python brutesearch.py --size 6x8 --open tl
+    python brutesearch.py --size 6 --unique
 """
 
 from __future__ import annotations
@@ -65,52 +59,49 @@ LPiece = frozenset
 
 # ─── Grid Construction ────────────────────────────────────────────────────────
 
-def build_full_grid_edges(n: int) -> frozenset[Edge]:
-    """All 2n(n+1) unit edges of an n×n grid."""
+def build_full_grid_edges(cols: int, rows: int) -> frozenset[Edge]:
+    """All cols*(rows+1) + rows*(cols+1) unit edges."""
     edges: set[Edge] = set()
-    for y in range(n + 1):
-        for x in range(n):
+    for y in range(rows + 1):
+        for x in range(cols):
             edges.add(Edge(x, y, 'H'))
-    for x in range(n + 1):
-        for y in range(n):
+    for x in range(cols + 1):
+        for y in range(rows):
             edges.add(Edge(x, y, 'V'))
     return frozenset(edges)
 
 
-def build_perimeter_edges(n: int) -> frozenset[Edge]:
-    """4n outer boundary edges of an n×n grid."""
+def build_perimeter_edges(cols: int, rows: int) -> frozenset[Edge]:
+    """2*(cols+rows) outer boundary edges."""
     edges: set[Edge] = set()
-    for x in range(n):
-        edges.add(Edge(x, 0, 'H'))   # top row
-        edges.add(Edge(x, n, 'H'))   # bottom row
-    for y in range(n):
-        edges.add(Edge(0, y, 'V'))   # left column
-        edges.add(Edge(n, y, 'V'))   # right column
+    for x in range(cols):
+        edges.add(Edge(x, 0, 'H'))      # top
+        edges.add(Edge(x, rows, 'H'))   # bottom
+    for y in range(rows):
+        edges.add(Edge(0, y, 'V'))      # left
+        edges.add(Edge(cols, y, 'V'))   # right
     return frozenset(edges)
 
 
-def build_open_grid_edges(n: int, open_sides: str) -> frozenset[Edge]:
+def build_open_grid_edges(cols: int, rows: int, open_sides: str) -> frozenset[Edge]:
     """
-    Full n×n grid with one or more outer boundary sides removed.
+    Full grid with specified outer boundary sides removed.
 
-    open_sides: any combination of the characters 't' 'b' 'l' 'r'.
-        't' — remove top    boundary: n H-edges at y=0
-        'b' — remove bottom boundary: n H-edges at y=n
-        'l' — remove left   boundary: n V-edges at x=0
-        'r' — remove right  boundary: n V-edges at x=n
-
-    Two adjacent sides (e.g. 'tl') removes 2n edges, leaving
-    2n(n+1) - 2n = 2n² unit edges total.
+    open_sides: any combination of 't' 'b' 'l' 'r'.
+        't' — remove top    boundary (cols H-edges at y=0)
+        'b' — remove bottom boundary (cols H-edges at y=rows)
+        'l' — remove left   boundary (rows V-edges at x=0)
+        'r' — remove right  boundary (rows V-edges at x=cols)
     """
-    edges: set[Edge] = set(build_full_grid_edges(n))
+    edges: set[Edge] = set(build_full_grid_edges(cols, rows))
     if 't' in open_sides:
-        for x in range(n): edges.discard(Edge(x, 0, 'H'))
+        for x in range(cols): edges.discard(Edge(x, 0, 'H'))
     if 'b' in open_sides:
-        for x in range(n): edges.discard(Edge(x, n, 'H'))
+        for x in range(cols): edges.discard(Edge(x, rows, 'H'))
     if 'l' in open_sides:
-        for y in range(n): edges.discard(Edge(0, y, 'V'))
+        for y in range(rows): edges.discard(Edge(0, y, 'V'))
     if 'r' in open_sides:
-        for y in range(n): edges.discard(Edge(n, y, 'V'))
+        for y in range(rows): edges.discard(Edge(cols, y, 'V'))
     return frozenset(edges)
 
 
@@ -120,19 +111,8 @@ def generate_l_pieces(edge_set: frozenset[Edge]) -> list[LPiece]:
     """
     Return all valid L-piece placements whose three edges are all in edge_set.
 
-    Enumeration strategy
-    ────────────────────
     For every pair of adjacent collinear edges (the "long arm") we try the
-    four possible positions for the perpendicular "short arm":
-
-        Long arm horizontal  H(x,y) + H(x+1,y)
-            short arm at left  endpoint (x,   y): V(x,   y-1)  or  V(x,   y)
-            short arm at right endpoint (x+2, y): V(x+2, y-1)  or  V(x+2, y)
-
-        Long arm vertical    V(x,y) + V(x,y+1)
-            short arm at top    endpoint (x, y  ): H(x-1, y  )  or  H(x,   y)
-            short arm at bottom endpoint (x, y+2): H(x-1, y+2)  or  H(x,   y+2)
-
+    four possible positions for the perpendicular "short arm".
     Each placement is stored as a frozenset so duplicates collapse automatically.
     """
     raw: set[LPiece] = set()
@@ -142,12 +122,10 @@ def generate_l_pieces(edge_set: frozenset[Edge]) -> list[LPiece]:
             e2 = Edge(e1.x + 1, e1.y, 'H')
             if e2 not in edge_set:
                 continue
-            # short arm at left endpoint (e1.x, e1.y)
             for vy in (e1.y - 1, e1.y):
                 e3 = Edge(e1.x, vy, 'V')
                 if e3 in edge_set:
                     raw.add(frozenset({e1, e2, e3}))
-            # short arm at right endpoint (e1.x+2, e1.y)
             for vy in (e1.y - 1, e1.y):
                 e3 = Edge(e1.x + 2, vy, 'V')
                 if e3 in edge_set:
@@ -157,12 +135,10 @@ def generate_l_pieces(edge_set: frozenset[Edge]) -> list[LPiece]:
             e2 = Edge(e1.x, e1.y + 1, 'V')
             if e2 not in edge_set:
                 continue
-            # short arm at top endpoint (e1.x, e1.y)
             for hx in (e1.x - 1, e1.x):
                 e3 = Edge(hx, e1.y, 'H')
                 if e3 in edge_set:
                     raw.add(frozenset({e1, e2, e3}))
-            # short arm at bottom endpoint (e1.x, e1.y+2)
             for hx in (e1.x - 1, e1.x):
                 e3 = Edge(hx, e1.y + 2, 'H')
                 if e3 in edge_set:
@@ -176,29 +152,24 @@ def generate_l_pieces(edge_set: frozenset[Edge]) -> list[LPiece]:
 class SearchState:
     """Mutable state threaded through the backtracking search."""
 
-    def __init__(self, n: int, *, use_perimeter: bool = False,
+    def __init__(self, cols: int, rows: int, *,
+                 use_perimeter: bool = False,
                  open_sides: Optional[str] = None):
-        self.n = n
+        self.cols = cols
+        self.rows = rows
         if open_sides:
-            self.all_edges: frozenset[Edge] = build_open_grid_edges(n, open_sides)
+            self.all_edges: frozenset[Edge] = build_open_grid_edges(cols, rows, open_sides)
         elif use_perimeter:
-            self.all_edges = build_perimeter_edges(n)
+            self.all_edges = build_perimeter_edges(cols, rows)
         else:
-            self.all_edges = build_full_grid_edges(n)
+            self.all_edges = build_full_grid_edges(cols, rows)
         self.uncovered: set[Edge] = set(self.all_edges)
 
-        # Stack of placed pieces; each entry is (piece, color_index)
         self.placed: list[tuple[LPiece, int]] = []
-
-        # Accumulated solutions (each is a list of LPiece)
         self.solutions: list[list[LPiece]] = []
-
-        # Performance counters
         self.nodes_visited: int = 0
         self.backtracks: int = 0
 
-        # Pre-compute candidate pieces and a fast lookup table:
-        #   edge → [pieces that cover this edge]
         self.candidate_pieces: list[LPiece] = generate_l_pieces(self.all_edges)
         self.edge_to_pieces: dict[Edge, list[LPiece]] = {
             e: [] for e in self.all_edges
@@ -207,15 +178,13 @@ class SearchState:
             for edge in piece:
                 self.edge_to_pieces[edge].append(piece)
 
-    # ── constraint helpers ────────────────────────────────────────────────────
+    @property
+    def size_label(self) -> str:
+        if self.cols == self.rows:
+            return f"{self.cols}×{self.rows}"
+        return f"{self.cols}×{self.rows}"
 
     def first_uncovered(self) -> Optional[Edge]:
-        """
-        Return the 'first' uncovered edge under a fixed ordering.
-
-        Strategy: pick the edge with fewest covering candidates (MRV heuristic)
-        so we prune dead-ends as early as possible.
-        """
         if not self.uncovered:
             return None
         return min(
@@ -225,30 +194,24 @@ class SearchState:
         )
 
     def can_place(self, piece: LPiece) -> bool:
-        return piece <= self.uncovered  # frozenset subset test
-
-    # ── move / undo ───────────────────────────────────────────────────────────
+        return piece <= self.uncovered
 
     def place(self, piece: LPiece) -> int:
-        """Place piece; return its assigned color index."""
         color_idx = len(self.placed)
         self.uncovered -= piece
         self.placed.append((piece, color_idx))
         return color_idx
 
     def unplace(self) -> LPiece:
-        """Undo the last placed piece; return it."""
         piece, _ = self.placed.pop()
         self.uncovered |= piece
         return piece
-
-    # ── summary ───────────────────────────────────────────────────────────────
 
     def summary(self) -> str:
         total = len(self.all_edges)
         covered = total - len(self.uncovered)
         return (
-            f"n={self.n}  edges={total}  covered={covered}  "
+            f"size={self.size_label}  edges={total}  covered={covered}  "
             f"pieces={len(self.placed)}  solutions={len(self.solutions)}  "
             f"nodes={self.nodes_visited}  backtracks={self.backtracks}"
         )
@@ -266,11 +229,6 @@ def search(
     """
     Depth-first backtracking over L-piece placements.
 
-    At each node we:
-      1. Pick the first uncovered edge (via MRV heuristic).
-      2. Try every candidate L-piece that covers that edge.
-      3. Recurse; undo on return.
-
     Args:
         state:         Mutable search state (modified in-place, restored on return).
         max_solutions: Stop after this many tilings (0 = find all).
@@ -285,7 +243,6 @@ def search(
     if on_step:
         on_step(state)
 
-    # ── base case: all edges covered ─────────────────────────────────────────
     target = state.first_uncovered()
     if target is None:
         solution = [p for p, _ in state.placed]
@@ -297,12 +254,10 @@ def search(
     if max_solutions and len(state.solutions) >= max_solutions:
         return 0
 
-    # ── recursive case ────────────────────────────────────────────────────────
     count = 0
     candidates = [p for p in state.edge_to_pieces[target] if state.can_place(p)]
 
     if not candidates:
-        # Dead end — target edge can't be covered
         state.backtracks += 1
         return 0
 
@@ -324,34 +279,26 @@ def search(
 
 # ─── ASCII Visualisation ──────────────────────────────────────────────────────
 
-def ascii_solution(n: int, pieces: list[LPiece]) -> str:
-    """
-    Render a tiling as ASCII art.
-
-    Each edge is labelled with the index of the piece that covers it.
-    Horizontal edges appear as '──' (or two digits); vertical edges as '│'.
-    """
-    # Map edge → piece index
+def ascii_solution(cols: int, rows: int, pieces: list[LPiece]) -> str:
+    """Render a tiling as ASCII art."""
     edge_label: dict[Edge, str] = {}
     for i, piece in enumerate(pieces):
-        label = f"{i:X}"  # hex digit keeps it compact
+        label = f"{i:X}"
         for e in piece:
             edge_label[e] = label
 
     lines = []
-    for y in range(n + 1):
-        # Horizontal edges on row y
+    for y in range(rows + 1):
         h_row = "+"
-        for x in range(n):
+        for x in range(cols):
             e = Edge(x, y, 'H')
             lbl = edge_label.get(e, '.')
             h_row += f"-{lbl}-+"
         lines.append(h_row)
 
-        if y < n:
-            # Vertical edges between row y and y+1
+        if y < rows:
             v_row = ""
-            for x in range(n + 1):
+            for x in range(cols + 1):
                 e = Edge(x, y, 'V')
                 lbl = edge_label.get(e, ' ')
                 v_row += lbl + "   "
@@ -362,44 +309,52 @@ def ascii_solution(n: int, pieces: list[LPiece]) -> str:
 
 # ─── Symmetry / Deduplication ────────────────────────────────────────────────
 
-# The 8 symmetries of the square (dihedral group D4) acting on an n×n grid.
-# Each entry is a vertex transform (x, y, n) → (x', y').
-_D4: list[Callable[[int, int, int], tuple[int, int]]] = [
-    lambda x, y, n: (x,         y    ),   # identity
-    lambda x, y, n: (n - y,     x    ),   # 90° CW
-    lambda x, y, n: (n - x,     n - y),   # 180°
-    lambda x, y, n: (y,         n - x),   # 270° CW
-    lambda x, y, n: (n - x,     y    ),   # flip horizontal
-    lambda x, y, n: (x,         n - y),   # flip vertical
-    lambda x, y, n: (y,         x    ),   # flip main diagonal
-    lambda x, y, n: (n - y,     n - x),   # flip anti-diagonal
+# D4 symmetries (square grids only): (x, y, cols, rows) → (x', y')
+_D4: list[Callable[[int, int, int, int], tuple[int, int]]] = [
+    lambda x, y, c, r: (x,         y    ),   # identity
+    lambda x, y, c, r: (c - y,     x    ),   # 90° CW
+    lambda x, y, c, r: (c - x,     r - y),   # 180°
+    lambda x, y, c, r: (y,         r - x),   # 270° CW
+    lambda x, y, c, r: (c - x,     y    ),   # flip horizontal
+    lambda x, y, c, r: (x,         r - y),   # flip vertical
+    lambda x, y, c, r: (y,         x    ),   # flip main diagonal
+    lambda x, y, c, r: (c - y,     r - x),   # flip anti-diagonal
+]
+
+# D2 symmetries (rectangular grids): identity, 180°, flip-H, flip-V
+_D2: list[Callable[[int, int, int, int], tuple[int, int]]] = [
+    lambda x, y, c, r: (x,         y    ),   # identity
+    lambda x, y, c, r: (c - x,     r - y),   # 180°
+    lambda x, y, c, r: (c - x,     y    ),   # flip horizontal
+    lambda x, y, c, r: (x,         r - y),   # flip vertical
 ]
 
 
 def _transform_edge(
     e: Edge,
-    sym: Callable[[int, int, int], tuple[int, int]],
-    n: int,
+    sym: Callable[[int, int, int, int], tuple[int, int]],
+    cols: int,
+    rows: int,
 ) -> Edge:
-    """Apply one D4 vertex transform to an edge and return the canonical Edge."""
-    x1, y1 = sym(e.x, e.y, n)
+    """Apply a vertex transform to an edge and return the canonical Edge."""
+    x1, y1 = sym(e.x, e.y, cols, rows)
     x2, y2 = sym(e.x + (1 if e.kind == 'H' else 0),
-                 e.y + (1 if e.kind == 'V' else 0), n)
+                 e.y + (1 if e.kind == 'V' else 0), cols, rows)
     if x1 == x2:
         return Edge(x1, min(y1, y2), 'V')
     return Edge(min(x1, x2), y1, 'H')
 
 
-def canonical_tiling(pieces: list[LPiece], n: int) -> tuple:
+def canonical_tiling(pieces: list[LPiece], cols: int, rows: int) -> tuple:
     """
-    Canonical key for a tiling, identical for all 8 symmetric equivalents.
-    Two tilings compare equal under this key iff they are related by a
-    rotation or reflection of the n×n grid.
+    Canonical key for a tiling, identical for all symmetric equivalents.
+    Uses D4 (8 symmetries) for square grids, D2 (4 symmetries) for rectangular.
     """
+    group = _D4 if cols == rows else _D2
     best: Optional[tuple] = None
-    for sym in _D4:
+    for sym in group:
         key = tuple(sorted(
-            tuple(sorted(_transform_edge(e, sym, n) for e in piece))
+            tuple(sorted(_transform_edge(e, sym, cols, rows) for e in piece))
             for piece in pieces
         ))
         if best is None or key < best:
@@ -428,16 +383,8 @@ def _make_colors(n: int) -> list[tuple[float, float, float]]:
 
 def _draw_piece(ax, piece: frozenset, color: tuple) -> None:
     """
-    Draw one L-piece with:
-      • a small inset gap at each free endpoint (the 2 outer tips of the L)
-      • no inset at internal junctions (where two edges of the piece meet)
-      • square (butt) line caps
-
-    Free endpoint = vertex touched by exactly one edge of this piece.
-    Internal junction = vertex touched by two edges of this piece (the elbow
-    and the midpoint of the long arm).
+    Draw one L-piece with inset gaps at free endpoints and rounded caps.
     """
-    # Count how many edges of this piece touch each vertex
     degree: dict[tuple, int] = {}
     for e in piece:
         for p in e.endpoints():
@@ -445,10 +392,8 @@ def _draw_piece(ax, piece: frozenset, color: tuple) -> None:
 
     for e in piece:
         (sx, sy), (ex, ey) = e.endpoints()
-        # dx, dy are the unit direction along the edge (always ±1 or 0)
         dx, dy = ex - sx, ey - sy
 
-        # Inset only the free (degree-1) end(s)
         if degree[(sx, sy)] == 1:
             sx += dx * _INSET
             sy += dy * _INSET
@@ -460,32 +405,34 @@ def _draw_piece(ax, piece: frozenset, color: tuple) -> None:
                 solid_capstyle="round", zorder=3)
 
 
-def _setup_ax(ax, n: int, title: str) -> None:
+def _setup_ax(ax, cols: int, rows: int, title: str) -> None:
     """Common axis setup for every grid frame."""
     ax.clear()
-    ax.set_xlim(-0.3, n + 0.3)
-    ax.set_ylim(-0.3, n + 0.3)
+    ax.set_xlim(-0.3, cols + 0.3)
+    ax.set_ylim(-0.3, rows + 0.3)
     ax.set_aspect("equal")
     ax.set_title(title, fontsize=9, pad=4)
     ax.axis("off")
     ax.invert_yaxis()
-    for xi in range(n + 1):
-        for yi in range(n + 1):
+    for xi in range(cols + 1):
+        for yi in range(rows + 1):
             ax.plot(xi, yi, "o", color="#cccccc", markersize=3, zorder=1)
 
 
-def _draw_solution(ax, n: int, pieces: list[LPiece], title: str = "") -> None:
+def _draw_solution(ax, cols: int, rows: int,
+                   pieces: list[LPiece], title: str = "") -> None:
     """Draw a complete tiling onto ax."""
-    _setup_ax(ax, n, title)
+    _setup_ax(ax, cols, rows, title)
     colors = _make_colors(max(len(pieces), 1))
     for i, piece in enumerate(pieces):
         _draw_piece(ax, piece, colors[i % len(colors)])
 
 
-def _draw_live(ax, n: int, placed: list[tuple[LPiece, int]],
+def _draw_live(ax, cols: int, rows: int,
+               placed: list[tuple[LPiece, int]],
                uncovered: set[Edge], title: str = "") -> None:
     """Draw the current partial search state onto ax."""
-    _setup_ax(ax, n, title)
+    _setup_ax(ax, cols, rows, title)
     colors = _make_colors(max(len(placed), 1))
     for e in uncovered:
         xs, ys = zip(*e.endpoints())
@@ -496,18 +443,9 @@ def _draw_live(ax, n: int, placed: list[tuple[LPiece, int]],
 
 class Visualizer:
     """
-    Two-window matplotlib visualiser:
-
-    Window 1 — Live search:
-        Shows the current partial placement, updated every `live_interval` nodes.
-
-    Window 2 — Solutions browser:
-        Shows PAGE_SIZE solutions at a time.
-        [◀ Prev] and [Next ▶] buttons let you scroll through all solutions.
-        New solutions appear on the last page as the search runs.
+    Two-window matplotlib visualiser with paginated solution browser.
     """
 
-    # Solutions per page: ROWS × COLS panels
     ROWS = 2
     COLS = 3
     PAGE_SIZE = ROWS * COLS   # 6
@@ -524,19 +462,19 @@ class Visualizer:
         self.unique = unique
 
         self._solutions: list[list[LPiece]] = []
-        self._seen_keys: set[tuple] = set()   # for deduplication
-        self._page = 0                         # 0-based page index
+        self._seen_keys: set[tuple] = set()
+        self._page = 0
 
-        n = state.n
+        label = state.size_label
 
         # ── Window 1: live search ─────────────────────────────────────────
         self.fig_live, self.ax_live = plt.subplots(figsize=(5, 5))
-        self.fig_live.suptitle(f"Live search  —  {n}×{n} grid", fontsize=11)
+        self.fig_live.suptitle(f"Live search  —  {label} grid", fontsize=11)
 
         # ── Window 2: solutions browser ───────────────────────────────────
         self.fig_sol = plt.figure(figsize=(11, 8))
         self.fig_sol.suptitle(
-            f"Solutions  —  {n}×{n} grid"
+            f"Solutions  —  {label} grid"
             + ("  (unique up to symmetry)" if unique else ""),
             fontsize=11,
         )
@@ -556,7 +494,6 @@ class Visualizer:
         for ax in self.sol_axes:
             ax.axis("off")
 
-        # Navigation row: [Prev]  [info text]  [Next]
         ax_prev = self.fig_sol.add_subplot(gs[self.ROWS, 0])
         self.ax_info = self.fig_sol.add_subplot(gs[self.ROWS, 1])
         ax_next = self.fig_sol.add_subplot(gs[self.ROWS, 2])
@@ -571,8 +508,6 @@ class Visualizer:
 
         plt.ion()
         plt.show()
-
-    # ── internal helpers ──────────────────────────────────────────────────
 
     def _total_pages(self) -> int:
         return max(1, (len(self._solutions) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
@@ -592,12 +527,12 @@ class Visualizer:
 
     def _redraw_page(self) -> None:
         start = self._page * self.PAGE_SIZE
-        n = self.state.n
+        cols, rows = self.state.cols, self.state.rows
         for slot, ax in enumerate(self.sol_axes):
             idx = start + slot
             if idx < len(self._solutions):
                 _draw_solution(
-                    ax, n,
+                    ax, cols, rows,
                     self._solutions[idx],
                     title=f"solution {idx + 1}",
                 )
@@ -606,8 +541,6 @@ class Visualizer:
                 ax.axis("off")
         self._refresh_info()
         self.fig_sol.canvas.draw_idle()
-
-    # ── button callbacks ──────────────────────────────────────────────────
 
     def _on_prev(self, _event) -> None:
         if self._page > 0:
@@ -621,13 +554,11 @@ class Visualizer:
             self._redraw_page()
             self._plt.pause(0.001)
 
-    # ── search callbacks ──────────────────────────────────────────────────
-
     def on_step(self, state: SearchState) -> None:
         if state.nodes_visited % self.live_interval != 0:
             return
         _draw_live(
-            self.ax_live, state.n, state.placed,
+            self.ax_live, state.cols, state.rows, state.placed,
             state.uncovered,
             title=(f"nodes: {state.nodes_visited}  "
                    f"backtracks: {state.backtracks}  "
@@ -640,14 +571,13 @@ class Visualizer:
         sol = [p for p, _ in state.placed]
 
         if self.unique:
-            key = canonical_tiling(sol, state.n)
+            key = canonical_tiling(sol, state.cols, state.rows)
             if key in self._seen_keys:
                 return
             self._seen_keys.add(key)
 
         self._solutions.append(sol)
 
-        # Auto-advance to last page only if the user is already on it
         last_page = self._total_pages() - 1
         on_last = (self._page == last_page - 1 or self._page == last_page)
         if on_last:
@@ -662,7 +592,7 @@ class Visualizer:
         self._plt.ioff()
         n_unique = len(self._solutions)
         _draw_live(
-            self.ax_live, self.state.n, [],
+            self.ax_live, self.state.cols, self.state.rows, [],
             set(self.state.all_edges),
             title=f"Search complete  —  {n_unique} solution(s)",
         )
@@ -674,7 +604,8 @@ class Visualizer:
 # ─── Entry Point ──────────────────────────────────────────────────────────────
 
 def run(
-    n: int = 3,
+    cols: int = 3,
+    rows: Optional[int] = None,
     *,
     use_perimeter: bool = False,
     open_sides: Optional[str] = None,
@@ -687,11 +618,11 @@ def run(
     Set up and run the brute-force search.
 
     Args:
-        n:             Grid size.
+        cols:          Grid width (number of cells horizontally).
+        rows:          Grid height (defaults to cols for a square grid).
         use_perimeter: If True, tile only the outer boundary edges.
-        open_sides:    Remove outer boundary sides before searching.
-                       Any combo of 't','b','l','r' (e.g. 'tl' = top+left).
-        max_solutions: Stop after finding this many tilings (raw, before dedup).
+        open_sides:    Remove outer boundary sides ('t','b','l','r' combo).
+        max_solutions: Stop after this many tilings (0 = find all).
         unique:        Show only one representative per symmetry class.
         visualize:     Show matplotlib visualisation.
         live_interval: Refresh live view every N nodes.
@@ -699,23 +630,29 @@ def run(
     Returns:
         The final SearchState (contains all raw solutions, counters, etc.).
     """
+    if rows is None:
+        rows = cols
+
+    state = SearchState(cols, rows, use_perimeter=use_perimeter,
+                        open_sides=open_sides)
+
     if open_sides:
-        mode = f"open-{''.join(sorted(open_sides))} grid"
+        mode = f"open-{''.join(sorted(open_sides))}"
     elif use_perimeter:
         mode = "perimeter"
     else:
         mode = "full grid"
-    state = SearchState(n, use_perimeter=use_perimeter, open_sides=open_sides)
 
     total = len(state.all_edges)
     needed = total // 3
 
-    print(f"\nSearching {n}×{n} {mode} for L-piece tilings")
+    print(f"\nSearching {state.size_label} {mode} for L-piece tilings")
     print(f"  edges          : {total}")
     print(f"  pieces needed  : {needed}  ({total} / 3)")
     print(f"  candidate moves: {len(state.candidate_pieces)}")
     if unique:
-        print(f"  dedup mode     : unique up to rotation/reflection")
+        sym = "D4 (square)" if cols == rows else "D2 (rectangle)"
+        print(f"  dedup mode     : unique up to symmetry ({sym})")
 
     if total % 3 != 0:
         print(f"\n  [!] {total} is not divisible by 3 — no solution possible.\n")
@@ -744,7 +681,7 @@ def run(
     if unique:
         seen: set[tuple] = set()
         deduped = [s for s in state.solutions
-                   if (k := canonical_tiling(s, n)) not in seen
+                   if (k := canonical_tiling(s, cols, rows)) not in seen
                    and not seen.add(k)]  # type: ignore[func-returns-value]
         print(f"  unique solutions: {len(deduped)}")
     print(f"  nodes visited   : {state.nodes_visited}")
@@ -752,7 +689,7 @@ def run(
 
     if state.solutions:
         print(f"\nFirst solution (ASCII):\n")
-        print(ascii_solution(n, state.solutions[0]))
+        print(ascii_solution(cols, rows, state.solutions[0]))
 
     if viz:
         viz.finalize()
@@ -762,24 +699,32 @@ def run(
 
 # ─── CLI ──────────────────────────────────────────────────────────────────────
 
+def _parse_size(s: str) -> tuple[int, int]:
+    """Parse '3' (square) or '6x8' (cols×rows)."""
+    if 'x' in s:
+        parts = s.split('x', 1)
+        return int(parts[0]), int(parts[1])
+    n = int(s)
+    return n, n
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Brute-force L-piece tiling of an n×n grid's edges."
+        description="Brute-force L-piece tiling of a grid's edges."
     )
-    parser.add_argument("--n", type=int, default=3,
-                        help="Grid size (default: 3)")
+    parser.add_argument("--size", type=str, default="3",
+                        help="Grid size: N (square) or CxR (e.g. 6x8). Default: 3")
     parser.add_argument("--perimeter", action="store_true",
                         help="Tile only the outer boundary")
     parser.add_argument("--open", type=str, default=None, metavar="SIDES",
                         dest="open_sides",
-                        help="Remove boundary sides before searching. "
-                             "Any combo of t/b/l/r, e.g. 'tl' removes top+left "
-                             "(leaves 2n² edges when two sides given)")
+                        help="Remove boundary sides: any combo of t/b/l/r "
+                             "(e.g. 'tl' removes top+left)")
     parser.add_argument("--max-sol", type=int, default=0,
                         dest="max_sol",
                         help="Stop after K solutions; 0 = find all (default: 0)")
     parser.add_argument("--unique", action="store_true",
-                        help="Show only one solution per rotation/reflection class")
+                        help="Show only one solution per symmetry class")
     parser.add_argument("--no-viz", action="store_true",
                         help="Disable matplotlib visualisation")
     parser.add_argument("--live-interval", type=int, default=200,
@@ -787,8 +732,11 @@ if __name__ == "__main__":
                         help="Refresh live view every N nodes (default: 200)")
     args = parser.parse_args()
 
+    c, r = _parse_size(args.size)
+
     run(
-        n=args.n,
+        cols=c,
+        rows=r,
         use_perimeter=args.perimeter,
         open_sides=args.open_sides,
         max_solutions=args.max_sol,
